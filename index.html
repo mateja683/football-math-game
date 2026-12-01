@@ -141,6 +141,10 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
 .gateinput::-webkit-outer-spin-button,.gateinput::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .gateinput.wrong{animation:wiggle .45s}
 .gate p{font-size:22px;opacity:.85;margin:4px 0 0}
+.plain.small{min-height:48px;font-size:19px;margin-bottom:8px}
+.limitchips{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0 6px}
+.limitchips .chip{padding:12px 0;font-size:22px}
+.gate p.limitnote{font-size:18px;opacity:.75;margin:4px 0 12px}
 
 /* ---------- play ---------- */
 .bar{display:flex;align-items:center;gap:8px}
@@ -335,6 +339,7 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
   <div class="spacer"></div>
   <button class="prizebtn" id="goPrize">⚽ Prize games</button>
   <button class="prizebtn" id="goCabinet">🏆 Trophy cabinet</button>
+  <button class="plain small" id="goTimer">⏰ Playtime: 20 min</button>
 </main>
 
 <!-- PRIZE GAME PICKER -->
@@ -574,6 +579,16 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
   <button class="plain" id="gateCancel">Cancel</button>
 </main>
 
+<!-- PLAYTIME LIMIT (grown-ups, behind the gate) -->
+<main class="app end gate" id="timer" hidden>
+  <div class="trophy">⏰</div>
+  <h1>Playtime</h1>
+  <p>How long until the break screen.</p>
+  <div class="chips limitchips" id="limitChips"></div>
+  <p id="limitPlayed" class="limitnote"></p>
+  <button class="big" id="timerDone">Done</button>
+</main>
+
 <!-- PRIZE MATCH -->
 <div id="pong" hidden>
   <canvas id="pc" aria-label="Two player football. Slide your keeper to stop the ball."></canvas>
@@ -623,7 +638,11 @@ const ALL_MODES = ['count','flash','more','bigger','smaller','oneless','findnum'
 // of tapped: each has a numeric answer and a stage that still fits above the writing pad.
 const PEN_FROM = ['count','add','take','double','oneless','next','make10','make'];
 const ORDINALS = ['first','second','third'];
-const SESSION_LIMIT_MS = 20 * 60 * 1000;
+// The playtime limit is a grown-up setting (on the menu, behind the gate): 5 to 40 minutes in
+// fives, 20 by default, kept with the rest of the settings. It counts from when the page loaded.
+const LIMITS = [5, 10, 15, 20, 25, 30, 35, 40];
+const DEFAULT_LIMIT = 20;
+const SESSION_START = Date.now();
 
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem('goalmaths') || '{}') || {}; } catch(e) {}
@@ -643,9 +662,10 @@ const S = {
   tenpinBest: saved.tenpinBest || 0,
   catches: saved.catches !== false,
   srKnow: saved.srKnow && typeof saved.srKnow === 'object' ? saved.srKnow : {},
+  limit: LIMITS.includes(saved.limit) ? saved.limit : DEFAULT_LIMIT,
   goals: 0, q: null, busy: false, missed: false, lastKey: '', token: 0, locked: false
 };
-function save(){ try { localStorage.setItem('goalmaths', JSON.stringify({team:S.team,away:S.away,allGames:S.allGames,modes:S.modes,voice:S.voice,streak:S.streak,prizes:S.prizes,controls:S.controls,trophies:S.trophies,keepyBest:S.keepyBest,batBest:S.batBest,bowlBest:S.bowlBest,tenpinBest:S.tenpinBest,catches:S.catches,srKnow:S.srKnow})); } catch(e) {} }
+function save(){ try { localStorage.setItem('goalmaths', JSON.stringify({team:S.team,away:S.away,allGames:S.allGames,modes:S.modes,voice:S.voice,streak:S.streak,prizes:S.prizes,controls:S.controls,trophies:S.trophies,keepyBest:S.keepyBest,batBest:S.batBest,bowlBest:S.bowlBest,tenpinBest:S.tenpinBest,catches:S.catches,srKnow:S.srKnow,limit:S.limit})); } catch(e) {} }
 function awardTrophy(key){ S.trophies[key] = (S.trophies[key] || 0) + 1; save(); }
 function activeModes(){ return S.allGames ? ALL_MODES : S.modes; }
 // Club names label the kits, but the kits themselves are still colours only - no crests,
@@ -979,7 +999,7 @@ function ping(){
 
 /* ---------- screens ---------- */
 function show(id){
-  ['category','teams','start','play','end','prize','gate','reading','writing','wordEnd','picker','cabinet','srMenu','srPlay','space'].forEach(s => $('#' + s).hidden = s !== id);
+  ['category','teams','start','play','end','prize','gate','timer','reading','writing','wordEnd','picker','cabinet','srMenu','srPlay','space'].forEach(s => $('#' + s).hidden = s !== id);
   $('#pong').hidden = id !== 'pong';
   $('#mini').hidden = id !== 'mini';
   $('#prizeEnd').hidden = S.prizes < 1;
@@ -1123,6 +1143,22 @@ $('#gateForm').onsubmit = e => {
   }
 };
 $('#gateCancel').onclick = () => { gateCb = null; show(gateBack); };
+
+/* ---------- playtime limit (grown-ups) ---------- */
+let limitPick = DEFAULT_LIMIT;
+function showLimit(){ $('#goTimer').textContent = `⏰ Playtime: ${S.limit} min`; }
+function renderLimit(){
+  $('#limitChips').innerHTML = LIMITS.map(m =>
+    `<button class="chip" data-m="${m}" aria-pressed="${m === limitPick}">${m}</button>`).join('');
+  $$('#limitChips .chip').forEach(b => b.onclick = () => { limitPick = +b.dataset.m; renderLimit(); });
+  const played = Math.floor((Date.now() - SESSION_START) / 60000);
+  $('#limitPlayed').textContent = `Minutes, counted from when the page was opened. Played so far: ${played} min.`
+    + (played >= limitPick ? ' That is already up, so the break starts when you press Done.' : '');
+}
+$('#goTimer').onclick = () => parentGate(() => { limitPick = S.limit; renderLimit(); show('timer'); }, 'category');
+// Applied on Done rather than on each tap, so a slip onto 5 doesn't lock the screen there and then.
+$('#timerDone').onclick = () => { S.limit = limitPick; save(); showLimit(); show('category'); armLock(); };
+showLimit();
 
 /* ---------- questions ---------- */
 // Floors, not just a ceiling: "how many balls?" over two of them, or 3 + 1, is a freebie
@@ -7699,7 +7735,15 @@ function lockSession(){
   if (recognizer) try { recognizer.abort(); } catch(e) {}
   const el = $('#timeout'); el.hidden = false; el.focus();
 }
-setTimeout(lockSession, SESSION_LIMIT_MS);
+// Re-armed whenever the limit changes; a limit already passed locks straight away.
+let lockTimer = 0;
+function armLock(){
+  clearTimeout(lockTimer);
+  if (S.locked) return;
+  const left = S.limit * 60000 - (Date.now() - SESSION_START);
+  if (left <= 0) lockSession(); else lockTimer = setTimeout(lockSession, left);
+}
+armLock();
 </script>
 </body>
 </html>
