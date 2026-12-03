@@ -998,13 +998,18 @@ function ping(){
 }
 
 /* ---------- screens ---------- */
+// Break-timer state (see armLock at the end): screens where a due break may lock.
+let lockDue = false, screenNow = 'category';
+const REST = new Set(['category', 'teams', 'start', 'end', 'wordEnd', 'cabinet', 'srMenu', 'space']);
 function show(id){
+  screenNow = id;
   ['category','teams','start','play','end','prize','gate','timer','reading','writing','wordEnd','picker','cabinet','srMenu','srPlay','space'].forEach(s => $('#' + s).hidden = s !== id);
   $('#pong').hidden = id !== 'pong';
   $('#mini').hidden = id !== 'mini';
   $('#prizeEnd').hidden = S.prizes < 1;
   $('#wordPrize').hidden = S.prizes < 1;
   window.scrollTo(0,0);
+  if (lockDue && REST.has(id)) restLock(id);
 }
 function confetti(team){
   if (reduced) return;
@@ -1101,7 +1106,7 @@ function syncStart(){
 syncStart(); renderTeamBars(); show('category');
 
 function kickoff(){
-  if (S.locked) return;
+  if (S.locked || breakNow()) return;
   S.goals = 0; S.streak = 0; $('#confetti').innerHTML = '';
   audio(); whistle(0, .5);
   show('play'); slots(); streakBar(); next();
@@ -1157,7 +1162,8 @@ function renderLimit(){
 }
 $('#goTimer').onclick = () => parentGate(() => { limitPick = S.limit; renderLimit(); show('timer'); }, 'category');
 // Applied on Done rather than on each tap, so a slip onto 5 doesn't lock the screen there and then.
-$('#timerDone').onclick = () => { S.limit = limitPick; save(); showLimit(); show('category'); armLock(); };
+// armLock() before show(): raising the limit clears a break that was waiting, so the menu doesn't lock.
+$('#timerDone').onclick = () => { S.limit = limitPick; save(); showLimit(); armLock(); show('category'); };
 showLimit();
 
 /* ---------- questions ---------- */
@@ -1599,7 +1605,7 @@ function readSlots(){
   $('#readSlots').setAttribute('aria-label', `${RD.count} of ${WORD_ROUND} words read`);
 }
 function readStart(){
-  if (S.locked) return;
+  if (S.locked || breakNow()) return;
   RD.count = 0; RD.hits = 0; RD.lastWord = null;
   readSlots(); show('reading'); readNext();
 }
@@ -1713,7 +1719,7 @@ function writeSlots(){
   $('#writeSlots').setAttribute('aria-label', `${WR.count} of ${WORD_ROUND} words written`);
 }
 function writeStart(){
-  if (S.locked) return;
+  if (S.locked || breakNow()) return;
   WR.count = 0; WR.hits = 0; WR.lastWord = null;
   writeSlots(); show('writing'); WPad.dims(); writeNext();
 }
@@ -1865,7 +1871,7 @@ function srSlots(){
   $('#srSlots').setAttribute('aria-label', `${SB.count} of ${SR_ROUND} done`);
 }
 function srStart(kind){
-  if (S.locked) return;
+  if (S.locked || breakNow()) return;
   SB.kind = kind; SB.count = 0; SB.hits = 0; SB.plan = srPlan();
   srSlots(); show('srPlay'); srNext();
 }
@@ -7735,13 +7741,34 @@ function lockSession(){
   if (recognizer) try { recognizer.abort(); } catch(e) {}
   const el = $('#timeout'); el.hidden = false; el.focus();
 }
-// Re-armed whenever the limit changes; a limit already passed locks straight away.
+// When the time is up the break is only *due* (lockDue): it never interrupts a round or a
+// prize game. It locks the next time the app comes to rest (REST screens): the menu, or the
+// end of a round. A round that wins a prize goes to the prize screen, which isn't a rest, so
+// the prize game is played first and the lock comes as it returns to the menu. Starting a
+// new round while it's due locks instead (breakNow), e.g. "play again" on the end screen.
+// Prize games themselves aren't blocked, since a due break can only reach them via a prize
+// earned before the time ran out (the menu's grown-up button is behind a locked menu).
+// The end of a round waits a moment so the score and the full-time cheer land first; it
+// checks again before locking in case a saved prize was picked in the meantime.
+const REST_WAIT = { end: 5000, wordEnd: 5000 };
+function restLock(id){
+  const wait = REST_WAIT[id] || 0;
+  if (!wait) return lockSession();
+  setTimeout(() => { if (lockDue && REST.has(screenNow)) lockSession(); }, wait);
+}
+function breakNow(){ if (lockDue) lockSession(); return S.locked; }
+function timeUp(){
+  lockDue = true;
+  if (REST.has(screenNow)) restLock(screenNow);
+}
+// Re-armed whenever the limit changes; a limit already passed makes the break due straight away.
 let lockTimer = 0;
 function armLock(){
   clearTimeout(lockTimer);
+  lockDue = false;
   if (S.locked) return;
   const left = S.limit * 60000 - (Date.now() - SESSION_START);
-  if (left <= 0) lockSession(); else lockTimer = setTimeout(lockSession, left);
+  if (left <= 0) timeUp(); else lockTimer = setTimeout(timeUp, left);
 }
 armLock();
 </script>
