@@ -1463,6 +1463,7 @@ const PRIZE_GAMES = [
   {key:'keepers',  ico:'🧤', name:'Keepers',    go: after => Pong.start(after, 'classic')},
   {key:'foosball', ico:'🥅', name:'Foosball',   go: after => Pong.start(after, 'foosball')},
   {key:'squad',    ico:'👥', name:'Three-a-side', go: after => Pong.start(after, 'squad')},
+  {key:'polo',     ico:'🤽', name:'Water polo', go: after => Pong.start(after, 'polo')},
   {key:'penalty',  ico:'⚽', name:'Penalties',  go: after => Mini.start(Penalty, after, 'penalty')},
   {key:'keepy',    ico:'🤹', name:'Keepy-uppies', go: after => Mini.start(Keepy, after, 'keepy')},
   {key:'scramble', ico:'🧹', name:'Scramble',   go: after => Mini.start(Scramble, after, 'scramble')},
@@ -1986,6 +1987,9 @@ const Pong = (() => {
   // For the 3-D picture: when each side's keeper (k) and strikers (s) last kicked, and who scored last.
   const kicks = { top:{k:-9, s:-9}, bot:{k:-9, s:-9} };
   let lastGoal = 'bot';
+  // Three-a-side and water polo share the outfield machinery: a man on your finger, an AI
+  // team-mate and an AI keeper each side.
+  const outfield = () => variant === 'squad' || variant === 'polo';
 
   function dims(){
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1993,10 +1997,10 @@ const Pong = (() => {
     cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
     // the three-a-side keeper is narrower: it plays itself, and there's a whole outfield
     // player in front of it, so a full-width one would leave nothing to shoot at
-    padW = variant === 'squad' ? Math.max(64, W * .22) : Math.max(80, W * .28);
+    padW = outfield() ? Math.max(64, W * .22) : Math.max(80, W * .28);
     padWEff = padW; padH = Math.max(16, H * .024);
     rowGap = W / 3.2; rowW = padW * .34; rowWEff = rowW;
-    goalW = W * .46; r = Math.max(12, Math.min(24, Math.min(W, H) * .035));
+    goalW = W * (variant === 'polo' ? POLO_GOAL : .46); r = Math.max(12, Math.min(24, Math.min(W, H) * .035));
     pads.top.y = H * .1; pads.bot.y = H * .9;
     pads.top.oy = H * .70; pads.bot.oy = H * .30; // strikers play in the opposition half
     ['top','bot'].forEach(k => pads[k].x = Math.min(Math.max(pads[k].x || W/2, padW/2), W - padW/2));
@@ -2019,18 +2023,40 @@ const Pong = (() => {
   // the ball to move faster, so it's 20% up. The men's running pace (RUN) and the serve (base)
   // are fractions of it, so they come up with it and the man still runs slower than the ball.
   const SQUAD_PACE = 1.2;
-  const pace = () => variant === 'squad' ? PACE_FROM + (1 - PACE_FROM) * Math.min(1, matchT / RAMP) : 1;
-  const maxSpeed = () => H * (variant === 'squad' ? SQUAD_PACE * pace() : 1.05);
-  const base = () => variant === 'squad' ? maxSpeed() * .45 : H * .36;
+  const pace = () => variant === 'squad' ? PACE_FROM + (1 - PACE_FROM) * Math.min(1, matchT / RAMP)
+    : variant === 'polo' ? POLO_FROM + (1 - POLO_FROM) * Math.min(1, matchT / RAMP) : 1;
+  const maxSpeed = () => H * (variant === 'squad' ? SQUAD_PACE * pace() : variant === 'polo' ? POLO_PACE * pace() : 1.05);
+  const base = () => outfield() ? maxSpeed() * .45 : H * .36;
   // The one number three-a-side turns on: a man must run SLOWER than a kicked ball. If he
   // doesn't, whoever is stood on the ball simply wins it straight back, both players end up
   // glued to it and nobody can ever score - which is exactly how the first version played.
   // Defining it as a fraction of the ball's speed is what keeps that true as the pace ramps.
   const RUN = () => maxSpeed() * .68;
+  // Water polo. The same rule holds, harder: a swimmer is far slower than a thrown ball (SWIM),
+  // and slower again carrying it (SWIM_BALL), so a throw always gets away from whoever is near.
+  const POLO_PACE = 1.1, POLO_FROM = .7;   // a thrown ball at full pace, screen heights a second; it starts at POLO_FROM of that
+  const SWIM = .5, SWIM_BALL = .82;        // swimming, as a fraction of a thrown ball; slower with the ball
+  const GLIDE = 5;                         // how fast a swimmer picks up and loses speed: a little glide, like water
+  const SHOT_K = .92, PASS_K = .66;        // a shot and a pass, as fractions of full pace
+  const INTERCEPT = .55;                   // an opponent can only catch a ball slower than this (fast ones go past)
+  const HOLD_MAX = 3.2;                    // the shot clock: hold it longer than this and it's thrown at the goal for you
+  const GRACE = .6, STEAL_T = .45;         // nobody can steal for GRACE after a catch; after that STEAL_T of contact steals it
+  const THROW_LOCK = .3;                   // the thrower can't catch his own throw straight back
+  const KEEP_HOLDS = .8;                   // a keeper holds a save this long, then throws it out
+  const FLICK_MS = 110;                    // a flick is how the finger moved over its last FLICK_MS
+  const POLO_GOAL = .42, POLO_SPREAD = .55; // the goal's width (of the screen's), and how wide of a shot the keepers guess
+  const POLO_AI_PACE = [.72, 1];           // the computer's swimmer, from easing off to trying hardest
+  let holder = null, holdT = 0, graceT = 0, contact = 0, lastSide = null, thrower = null, throwLock = 0;
+  let splashes = [];
 
   function serve(dir){
     ball.x = W/2; ball.y = H/2;
     fullSpeedStreak = 0; shotId++;
+    if (variant === 'polo'){ // the ball floats at halfway and drifts gently towards the side that let one in
+      holder = null; lastSide = null; thrower = null; ball.shot = false;
+      ball.vx = (Math.random() - .5) * base() * .2; ball.vy = dir * base() * ROLL;
+      return;
+    }
     const s = base(), a = (Math.random() - .5) * 1.0;
     ball.vx = s * Math.sin(a); ball.vy = dir * s * Math.cos(a);
   }
@@ -2040,6 +2066,7 @@ const Pong = (() => {
   }
   function countdown(dir){
     state = 'wait'; ball.x = W/2; ball.y = H/2; ball.vx = ball.vy = 0;
+    if (variant === 'polo') poloLineUp();
     const t = tok, seq = ['3','2','1','Go!'];
     seq.forEach((s, i) => setTimeout(() => {
       if (t !== tok) return;
@@ -2049,7 +2076,7 @@ const Pong = (() => {
   }
   function start(cb, v){
     if (S.locked) return;
-    variant = (v === 'foosball' || v === 'squad') ? v : 'classic';
+    variant = (v === 'foosball' || v === 'squad' || v === 'polo') ? v : 'classic';
     after = cb; tok++; hush();
     pads.bot.team = S.team; pads.top.team = awayTeam();
     score.top = score.bot = 0; matchT = 0;
@@ -2058,7 +2085,7 @@ const Pong = (() => {
     pads.top.x = pads.bot.x = W/2;
     makeMates();
     solo = false; state = 'choose'; syncControls();
-    const title = variant === 'foosball' ? 'Foosball' : variant === 'squad' ? 'Three-a-side' : 'Prize match';
+    const title = TITLES[variant];
     speak(`${title}! One player or two?`);
     say(`<div class="say" style="font-size:clamp(34px,9vw,56px)">${title}</div><p class="small">One player or two?</p>
       <div class="pick2"><button class="big" id="pOne">🏃 1 player</button><button class="big" id="pTwo">🧑‍🤝‍🧑 2 players</button></div>`);
@@ -2069,11 +2096,13 @@ const Pong = (() => {
   }
   // After the 1-or-2 choice: the instructions, then kick-off. In 1 player the computer plays the
   // far side (see aiMove) and the child can steer from anywhere on the screen.
+  const TITLES = { classic: 'Prize match', foosball: 'Foosball', squad: 'Three-a-side', polo: 'Water polo' };
   function begin(one){
     solo = one; state = 'intro'; audio(); syncControls(); ai.react = 0;
+    if (variant === 'polo') return beginPolo();
     const how = S.controls === 'buttons' ? 'Press the arrows' : 'Slide your finger';
     const who = variant === 'foosball' ? 'your keeper and your strikers' : variant === 'squad' ? 'your player' : 'your keeper';
-    const title = variant === 'foosball' ? 'Foosball' : variant === 'squad' ? 'Three-a-side' : 'Prize match';
+    const title = TITLES[variant];
     const extra = variant !== 'squad' ? ''
       : (S.controls === 'buttons' ? ' He runs up and down to the ball on his own.' : ' He can run anywhere on the pitch.') +
         ' Your keeper and your team-mate play by themselves.';
@@ -2082,6 +2111,16 @@ const Pong = (() => {
     say(`<div class="say" style="font-size:clamp(34px,9vw,56px)">${title}</div><p class="small">${how} to move ${who}.${extra}${vs} First to ${WIN} wins!</p>`);
     const t = tok;
     setTimeout(() => { if (t === tok) countdown(Math.random() < .5 ? 1 : -1); }, 2600);
+  }
+  function beginPolo(){
+    const vs = solo ? ' You play the computer.' : '';
+    const how = S.controls === 'buttons'
+      ? ['Press the arrows to swim. Catch the ball, and he throws it when he gets near the goal.', 'Press the arrows to swim. Catch the ball and he shoots near the goal!']
+      : ['Slide your finger to swim. Swim to the ball to catch it, then flick your finger to throw it! Flick at the goal to shoot, or at your team-mate to pass.', 'Slide to swim. Catch the ball, then flick to throw!'];
+    speak(`${how[0]} Your keeper and your team-mate play by themselves.${vs} First to three goals wins!`);
+    say(`<div class="say" style="font-size:clamp(34px,9vw,56px)">Water polo</div><p class="small">${how[1]}${vs} First to ${WIN} wins!</p>`);
+    const t = tok;
+    setTimeout(() => { if (t === tok) countdown(Math.random() < .5 ? 1 : -1); }, 3400);
   }
   function stop(){
     tok++; state = 'idle'; confirming = false; cancelAnimationFrame(raf); msg.innerHTML = ''; hush();
@@ -2155,23 +2194,25 @@ const Pong = (() => {
   const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
   function makeMates(){
     mates = [];
-    if (variant !== 'squad') return;
+    if (!outfield()) return;
     for (const side of ['bot','top'])
-      mates.push({ side, you:false, x: W/2, y: 0, rx: 0, wob: 0, cool: 0, kick: 0, kdir: 1, phase: 0 });
+      mates.push({ side, you:false, mate:true, x: W/2, y: 0, vx: 0, vy: 0, rx: 0, wob: 0, cool: 0, kick: 0, kdir: 1, phase: 0 });
     for (const side of ['top','bot'])
       Object.assign(men[side], { x: W/2, y: H * (side === 'bot' ? .68 : .32), tx: W/2, ty: H * (side === 'bot' ? .68 : .32),
         cool: 0, kick: 0, kdir: 1, phase: 0, pace: 1 });
-    ['top','bot'].forEach(k => { pads[k].guess = W/2; pads[k].seen = -1; });
+    ['top','bot'].forEach(k => { pads[k].guess = W/2; pads[k].seen = -1; pads[k].side = k; pads[k].keeper = true; });
     kickLock = 0; lastKicker = null;
     squadDims();
+    if (variant === 'polo') poloLineUp();
   }
   function squadDims(){
-    if (variant !== 'squad') return;
+    if (!outfield()) return;
     manR = Math.max(15, Math.min(32, Math.min(W, H) * .046));
     for (const m of mates){
       m.rad = manR;
-      m.lo = m.side === 'bot' ? H * .56 : H * .16;   // its strip of its own half, and no further
-      m.hi = m.side === 'bot' ? H * .84 : H * .44;
+      // three-a-side: its strip of its own half, and no further. Water polo: it swims anywhere.
+      m.lo = variant === 'polo' ? H * ZONE_LO : m.side === 'bot' ? H * .56 : H * .16;
+      m.hi = variant === 'polo' ? H * ZONE_HI : m.side === 'bot' ? H * .84 : H * .44;
       m.x = clamp(m.x || W/2, manR, W - manR);
       m.y = clamp(m.y || (m.lo + m.hi) / 2, m.lo, m.hi);
     }
@@ -2245,11 +2286,12 @@ const Pong = (() => {
     x = lo + (t > hi - lo ? span - t : t);
     // in 1 player the computer's keeper guesses wider while it's going easy (see aiSkill)
     const wide = solo && p === pads.top ? mix(1.5, 1, clamp(aiSkill(), 0, 1)) : 1;
-    p.guess = x + (Math.random() * 2 - 1) * padW * DIVE_SPREAD * wide;
+    p.guess = x + (Math.random() * 2 - 1) * padW * (variant === 'polo' ? POLO_SPREAD : DIVE_SPREAD) * wide;
   }
   function moveKeepers(dt){
     for (const side of ['top','bot']){
       const p = pads[side], gy = side === 'top' ? 0 : H;
+      if (p === holder) continue;
       const coming = side === 'top' ? ball.vy < -1 : ball.vy > 1;
       if (coming && p.seen !== shotId) planSave(p, gy);
       const to = coming ? p.guess : W/2 + (ball.x - W/2) * .35;   // otherwise it just covers the middle
@@ -2291,13 +2333,237 @@ const Pong = (() => {
     }
     return false;
   }
+  /* ----- water polo: you hold the ball and throw it ----- */
+  // Three-a-side is about knocking the ball on; water polo is about having it. A swimmer who
+  // reaches a loose ball catches it, carries it (slower), and throws it: a flick of the finger,
+  // and the flick's direction is helped onto the goal or the team-mate if it's anywhere near
+  // either, because a four-year-old's flick is a rough idea of a direction, not an aim.
+  // Nobody can hog it: an opponent swimming into you takes it off you after STEAL_T, and after
+  // HOLD_MAX it's thrown at the goal for you. A thrown ball can only score at the far end, so
+  // there are no own goals, the same rule as every other game here.
+  const angLerp = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
+  const isHuman = m => m === men.bot || (m === men.top && !solo);
+  const mateOf = side => mates.find(q => q.side === side);
+  const toGoal = m => m.side === 'bot' ? m.y : H - m.y;     // how far he is from the goal he attacks
+  function poloLineUp(){
+    holder = null; holdT = 0; graceT = 0; contact = 0; lastSide = null; thrower = null; throwLock = 0; ball.shot = false;
+    Object.assign(men.bot, { x: W/2, y: H * .66, tx: W/2, ty: H * .66, vx: 0, vy: 0, pending: null, face: null });
+    Object.assign(men.top, { x: W/2, y: H * .34, tx: W/2, ty: H * .34, vx: 0, vy: 0, pending: null, face: null });
+    for (const m of mates){
+      const bot = m.side === 'bot';
+      Object.assign(m, { x: W * (bot ? .26 : .74), y: H * (bot ? .80 : .20), vx: 0, vy: 0, face: null });
+      m.tx = m.x; m.ty = m.y;
+    }
+    ['top','bot'].forEach(k => pads[k].x = W/2);
+  }
+  // Where the ball sits when someone has it: held up, on the side towards the goal they attack.
+  function hand(h){
+    const up = h.side === 'bot' ? -1 : 1;
+    if (h.keeper) return [h.x, h.y + up * manR * .95];
+    return [h.x - up * manR * .6, h.y + up * manR * .75];
+  }
+  function splash(x, y, big){ splashes.push({ x, y, t: 0, big, seed: Math.random() * 6 }); }
+  function take(m){
+    const save = m.keeper && ball.shot && lastSide && lastSide !== m.side;
+    holder = m; holdT = 0; graceT = GRACE; contact = 0; ball.vx = ball.vy = 0; ball.shot = false;
+    shotId++; splash(ball.x, ball.y, save ? 1.4 : .7);
+    if (save){ thud(); }
+    const s = clamp(aiSkill(), 0, 1);
+    m.holdFor = m.mate ? .45 + Math.random() * .5 : mix(2.2, 1.0, s) * (.7 + Math.random() * .6);
+    // a flick a moment before the catch still counts: he meant it
+    if (isHuman(m) && m.pending && performance.now() - m.pending.t < 400) flick(m.side, m.pending.fx, m.pending.fy);
+    for (const q of [men.top, men.bot]) if (q !== holder) q.pending = null;
+  }
+  function throwBall(m, tx, ty, speed, shot){
+    const [hx, hy] = hand(m);
+    const dx = tx - hx, dy = ty - hy, d = Math.hypot(dx, dy) || 1;
+    ball.x = hx; ball.y = hy; ball.vx = dx / d * speed; ball.vy = dy / d * speed; ball.shot = !!shot;
+    holder = null; thrower = m; throwLock = THROW_LOCK; lastSide = m.side; shotId++;
+    m.throwT = .3; m.pending = null; splash(hx, hy, .5); thud();
+  }
+  const half = () => goalW / 2 - r * 1.6;                  // the part of the mouth a ball fits in
+  // At the goal. `err` is how far off the aimed spot it goes; `smart` is how often it's the side
+  // the keeper isn't covering (the computer gets better at that as it tries harder).
+  function autoShot(m, err, smart = .5){
+    const k = pads[m.side === 'bot' ? 'top' : 'bot'], gy = m.side === 'bot' ? 0 : H;
+    const away = k.x > W/2 ? -1 : 1, side = Math.random() < smart ? away : -away;
+    const tx = clamp(W/2 + side * half() * .55 + err, W/2 - half() * 1.3, W/2 + half() * 1.3);
+    throwBall(m, tx, gy, maxSpeed() * SHOT_K, true);
+  }
+  function passTo(m, to){
+    if (!to) return;
+    throwBall(m, to.x + (to.vx || 0) * .3, to.y + (to.vy || 0) * .3, maxSpeed() * PASS_K, false);
+  }
+  const rndErr = k => (Math.random() * 2 - 1) * half() * k;
+  // A flick from a human player. Aimed at the goal if it's going anywhere near it, at the
+  // team-mate if it's going his way, and otherwise just where the finger went.
+  function flick(side, fx, fy){
+    const m = men[side];
+    if (holder !== m){ m.pending = { fx, fy, t: performance.now() }; return; }
+    m.pending = null;
+    const f = Math.hypot(fx, fy) || 1; fx /= f; fy /= f;
+    const [hx, hy] = hand(m), up = side === 'bot' ? -1 : 1, gy = up < 0 ? 0 : H;
+    const ang = (ax, ay) => Math.acos(clamp((fx * ax + fy * ay) / (Math.hypot(ax, ay) || 1), -1, 1));
+    let best = null;
+    if (fy * up > .2){
+      const cross = hx + fx / fy * (gy - hy);
+      if (Math.abs(cross - W/2) < goalW / 2 + W * .32){
+        const tx = clamp(cross, W/2 - half(), W/2 + half());
+        best = { a: ang(tx - hx, gy - hy), tx, ty: gy, sp: maxSpeed() * SHOT_K, shot: true };
+      }
+    }
+    const mt = mateOf(side);
+    if (mt){
+      const px = mt.x + mt.vx * .3, py = mt.y + mt.vy * .3, a = ang(px - hx, py - hy);
+      if (a < .55 && (!best || a < best.a)) best = { a, tx: px, ty: py, sp: maxSpeed() * PASS_K, shot: false };
+    }
+    if (!best) best = { tx: hx + fx * H, ty: hy + fy * H, sp: maxSpeed() * PASS_K, shot: false };
+    throwBall(m, best.tx, best.ty, best.sp, best.shot);
+  }
+  // Whoever has the ball and isn't steered by a finger decides what to do with it.
+  function holderAct(){
+    const m = holder, s = clamp(aiSkill(), 0, 1);
+    if (m.keeper){   // throws it out to his own man, mostly, so the child gets it from his keeper
+      if (holdT >= KEEP_HOLDS) passTo(m, Math.random() < .7 ? men[m.side] : mateOf(m.side));
+      return;
+    }
+    if (isHuman(m)){
+      if (S.controls === 'buttons' && holdT > .35 && toGoal(m) < H * .34) return autoShot(m, rndErr(.5));
+      if (holdT >= HOLD_MAX) autoShot(m, rndErr(.45));
+      return;
+    }
+    if (m.mate){     // a team-mate gives it to his man: it helps, it doesn't play the game for you
+      if (holdT >= m.holdFor || (contact > 0 && holdT > .2)) passTo(m, men[m.side]);
+      return;
+    }
+    // the computer's own man (1 player)
+    const close = toGoal(m) < H * mix(.30, .42, s);
+    if ((close && holdT > .4) || holdT >= m.holdFor) autoShot(m, rndErr(mix(1, .3, s)), mix(.5, .85, s));
+    else if (contact > .2 && Math.random() < .03) passTo(m, mateOf(m.side));
+  }
+  // An opponent in contact with whoever has the ball takes it off him, after a moment.
+  function steals(dt){
+    if (holder.keeper || graceT > 0){ contact = 0; return; }
+    let near = null, nd = manR * 2.2;
+    for (const q of [men.top, men.bot, ...mates]){
+      if (q.side === holder.side) continue;
+      const d = Math.hypot(q.x - holder.x, q.y - holder.y);
+      if (d < nd){ nd = d; near = q; }
+    }
+    contact = near ? contact + dt : Math.max(0, contact - dt * 2);
+    if (near && contact >= STEAL_T){ const [hx, hy] = hand(near); ball.x = hx; ball.y = hy; take(near); }
+  }
+  // Anyone in reach of a loose ball catches it - except the thrower straight away, a team-mate
+  // in the way of a shot (it's going at the goal), and an opponent if it's too quick to grab.
+  function poloCatch(){
+    const sp = Math.hypot(ball.vx, ball.vy);
+    for (const m of [men.top, men.bot, ...mates]){
+      if (throwLock > 0 && m === thrower) continue;
+      if (lastSide === m.side && ball.shot) continue;
+      if (lastSide && lastSide !== m.side && sp > maxSpeed() * INTERCEPT) continue;
+      const reach = manR * 1.05 + r, dx = ball.x - m.x, dy = ball.y - m.y;
+      if (dx * dx + dy * dy <= reach * reach){ take(m); return true; }
+    }
+    for (const side of ['top','bot']){   // keepers catch anything they get to
+      const p = pads[side];
+      if (throwLock > 0 && p === thrower) continue;
+      if (Math.abs(ball.y - p.y) <= manR * .9 + r && Math.abs(ball.x - p.x) <= padWEff / 2 + r){ take(p); return true; }
+    }
+    return false;
+  }
+  // Every swimmer moves the same way: towards (tx, ty) at up to `sp`, picking up and losing
+  // speed over a moment rather than instantly, which is what makes it feel like water.
+  function swim(m, sp, dt){
+    const dx = m.tx - m.x, dy = m.ty - m.y, d = Math.hypot(dx, dy);
+    const want = Math.min(sp, d * 4);
+    const dvx = d > .5 ? dx / d * want : 0, dvy = d > .5 ? dy / d * want : 0;
+    const k = Math.min(1, dt * GLIDE);
+    m.vx = (m.vx || 0) + (dvx - (m.vx || 0)) * k; m.vy = (m.vy || 0) + (dvy - (m.vy || 0)) * k;
+    m.x = clamp(m.x + m.vx * dt, manR, W - manR); m.y = clamp(m.y + m.vy * dt, H * ZONE_LO, H * ZONE_HI);
+    m.phase += Math.hypot(m.vx, m.vy) * dt / (manR * .7);
+    m.throwT = Math.max(0, (m.throwT || 0) - dt);
+  }
+  function poloMove(dt){
+    const sw = maxSpeed() * SWIM, ks = W * .95 * dt;
+    for (const side of ['top','bot']){
+      const m = men[side];
+      if (S.controls === 'buttons' && isHuman(m)){
+        if (keys.has(side === 'top' ? 'a' : 'ArrowLeft')) m.tx -= ks;
+        if (keys.has(side === 'top' ? 'd' : 'ArrowRight')) m.tx += ks;
+        m.tx = clamp(m.tx, manR, W - manR);
+        // two arrows only steer across; up and down he works out himself
+        m.ty = holder === m ? (side === 'bot' ? 0 : H)
+          : holder && holder.side === side ? H * (side === 'bot' ? .4 : .6) : ball.y;
+      }
+      m.tx = clamp(m.tx, manR, W - manR); m.ty = clamp(m.ty, H * ZONE_LO, H * ZONE_HI);
+      swim(m, sw * (m.pace || 1) * (holder === m ? SWIM_BALL : 1), dt);
+    }
+    for (const m of mates){
+      m.wob -= dt;
+      if (m.wob <= 0){ m.wob = .7 + Math.random() * 1.2; m.rx = (Math.random() - .5) * W * .16; }
+      const up = m.side === 'bot' ? -1 : 1, man = men[m.side];
+      let tx, ty, sp = sw * .82;
+      if (holder === m){ tx = m.x; ty = m.y; }
+      else if (holder && holder.side === m.side){            // we've got it: into space ahead, across from it
+        const ref = holder.keeper ? man : holder;
+        tx = ref.x < W/2 ? W * .74 : W * .26; ty = ref.y + up * H * .2;
+      } else if (holder){                                     // they've got it: in our half, close him down
+        const ours = m.side === 'bot' ? holder.y > H/2 : holder.y < H/2;
+        if (ours && !holder.keeper){ tx = holder.x; ty = holder.y - up * manR; sp = sw * .75; }
+        else { tx = W/2 + (holder.x - W/2) * .5; ty = H * (m.side === 'bot' ? .68 : .32); }
+      } else {                                                // loose: go for it if it's ours and he's nearer
+        const ours = m.side === 'bot' ? ball.y > H * .45 : ball.y < H * .55;
+        if (ours && Math.hypot(m.x - ball.x, m.y - ball.y) < Math.hypot(man.x - ball.x, man.y - ball.y) * .8){ tx = ball.x; ty = ball.y; }
+        else { tx = man.x < W/2 ? W * .72 : W * .28; ty = man.y + up * H * .15; }
+      }
+      m.tx = clamp(tx + (holder === m ? 0 : m.rx), manR, W - manR); m.ty = clamp(ty, H * ZONE_LO, H * ZONE_HI);
+      swim(m, sp, dt);
+    }
+    // nobody swims through anybody
+    const all = [men.top, men.bot, ...mates], gap = manR * 1.9;
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++){
+      const a = all[i], c = all[j], dx = c.x - a.x, dy = c.y - a.y, d = Math.hypot(dx, dy) || 1;
+      if (d >= gap) continue;
+      const push = (gap - d) / 2, ux = dx / d * push, uy = dy / d * push;
+      a.x = clamp(a.x - ux, manR, W - manR); a.y = clamp(a.y - uy, H * ZONE_LO, H * ZONE_HI);
+      c.x = clamp(c.x + ux, manR, W - manR); c.y = clamp(c.y + uy, H * ZONE_LO, H * ZONE_HI);
+    }
+    moveKeepers(dt);
+  }
+  function poloPlay(dt){
+    throwLock = Math.max(0, throwLock - dt); graceT = Math.max(0, graceT - dt);
+    if (holder){
+      holdT += dt;
+      [ball.x, ball.y] = hand(holder); ball.vx = ball.vy = 0;
+      steals(dt);
+      holderAct();
+      return;
+    }
+    const sp = Math.hypot(ball.vx, ball.vy), floor = base() * ROLL;   // the water slows it, never to a stop
+    if (sp > floor){ const k = Math.max(floor / sp, Math.pow(DRAG, dt)); ball.vx *= k; ball.vy *= k; }
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt; ball.spin += (ball.vx + ball.vy) * dt * .02;
+    if (ball.x < r){ ball.x = r; ball.vx = Math.abs(ball.vx); }
+    if (ball.x > W - r){ ball.x = W - r; ball.vx = -Math.abs(ball.vx); }
+    if (ball.shot && Math.hypot(ball.vx, ball.vy) < maxSpeed() * INTERCEPT) ball.shot = false;
+    if (poloCatch()) return;
+    // a keeper's throw-out drifting the length of the pool doesn't count: it bounces back out
+    const inMouth = Math.abs(ball.x - W/2) < goalW/2 - r * .3 && thrower && !thrower.keeper;
+    if (ball.y - r <= 0){
+      if (inMouth && lastSide === 'bot'){ splash(ball.x, r * 2, 2.2); return scored('bot'); }
+      ball.y = r; ball.vy = Math.abs(ball.vy); ball.shot = false; thud();
+    }
+    if (ball.y + r >= H){
+      if (inMouth && lastSide === 'top'){ splash(ball.x, H - r * 2, 2.2); return scored('top'); }
+      ball.y = H - r; ball.vy = -Math.abs(ball.vy); ball.shot = false; thud();
+    }
+  }
   /* ----- 1 player: the computer plays the top side ----- */
   // It plays like a person, not a machine: it only looks at the ball every so often (`react`),
   // guesses where it's going with an error picked once per shot, and moves at a limited speed.
   // How good it is (`aiSkill`) depends on the score: it starts at AI_BASE, tries harder for every
   // goal the child is ahead and eases off for every goal it's ahead itself, so the child usually
   // wins but has to earn it. Tuned by simulation against a pretend four-year-old (see CLAUDE.md).
-  const AI = { classic: { base: .05, step: .2 }, foosball: { base: -.2, step: .2 }, squad: { base: -.2, step: .2 } };
+  const AI = { classic: { base: .05, step: .2 }, foosball: { base: -.2, step: .2 }, squad: { base: -.2, step: .2 }, polo: { base: .1, step: .2 } };
   const ai = { react: 0, tx: 0, ty: 0, err: 0, seen: -1 };
   const mix = (a, b, k) => a + (b - a) * k;
   function aiSkill(){ const a = AI[variant]; return clamp(a.base + a.step * (score.bot - score.top), -.3, .95); }
@@ -2310,6 +2576,21 @@ const Pong = (() => {
   function aiMove(dt){
     const s = aiSkill();
     ai.react -= dt;
+    if (variant === 'polo'){
+      const m = men.top;
+      if (ai.react <= 0){
+        ai.react = mix(.45, .18, s) * (.7 + Math.random() * .6);
+        if (holder === m){ ai.tx = W/2 + (Math.random() - .5) * W * .5; ai.ty = H * ZONE_HI; }   // swim it at the goal
+        else if (holder && holder.side === 'top'){ ai.tx = holder.x < W/2 ? W * .72 : W * .28; ai.ty = H * .64; } // get free for a pass
+        else {   // loose, or the child has it: go for it, like a child would
+          const lead = holder ? 0 : mix(.05, .25, s);
+          ai.tx = ball.x + ball.vx * lead + (Math.random() - .5) * W * mix(.24, .04, s);
+          ai.ty = ball.y + ball.vy * lead;
+        }
+      }
+      m.tx = ai.tx; m.ty = ai.ty; m.pace = mix(POLO_AI_PACE[0], POLO_AI_PACE[1], s);
+      return;
+    }
     if (variant === 'squad'){
       const m = men.top;
       if (ai.react <= 0){
@@ -2340,12 +2621,16 @@ const Pong = (() => {
     // Keepers narrow as the match wears on. In the keeper-vs-keeper games that's a rally
     // counter breaking a stalemate; in three-a-side it's a clock, so the match always comes
     // to an end without the ball ever having to get frantic.
-    const scale = variant === 'squad'
+    const scale = outfield()
       ? Math.max(KEEP_MIN, Math.min(1, 1 - (matchT - KEEP_HOLD) / KEEP_SHRINK))
       : Math.max(MIN_PAD_SCALE, 1 - fullSpeedStreak * SHRINK_PER_HIT);
     padWEff = padW * scale; rowWEff = rowW * scale;
     if (solo) aiMove(dt);
-    if (variant === 'squad'){
+    splashes.forEach(q => q.t += dt); splashes = splashes.filter(q => q.t < .8);
+    if (variant === 'polo'){
+      // everyone treads water through the countdown: a water polo start is from the lines
+      if (state === 'play' || state === 'goal') poloMove(dt);
+    } else if (variant === 'squad'){
       kickLock = Math.max(0, kickLock - dt);
       moveMen(dt); moveMates(dt); moveKeepers(dt); // everyone keeps moving between goals too
     } else {
@@ -2355,6 +2640,7 @@ const Pong = (() => {
       ['top','bot'].forEach(k => pads[k].x = Math.min(Math.max(pads[k].x, padW/2), W - padW/2));
     }
     if (state !== 'play') return;
+    if (variant === 'polo'){ matchT += dt; return poloPlay(dt); }
     if (variant === 'squad'){
       matchT += dt;
       // The ball slows after a kick instead of pinging about at one speed forever. Three things
@@ -2539,6 +2825,143 @@ const Pong = (() => {
     g.fillText(String(value), 0, 2);
     g.restore();
   }
+  /* ----- water polo: the pool, the swimmers and the yellow ball ----- */
+  function drawPool(){
+    const t = reduced ? 0 : performance.now() / 1000;
+    const gr = g.createLinearGradient(0, 0, 0, H);
+    gr.addColorStop(0, '#1b86c6'); gr.addColorStop(.5, '#2aa3de'); gr.addColorStop(1, '#1b86c6');
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
+    // the tiles on the bottom of the pool
+    const tile = Math.max(26, W / 9);
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1; g.beginPath();
+    for (let x = tile / 2; x < W; x += tile){ g.moveTo(x, 0); g.lineTo(x, H); }
+    for (let y = tile / 2; y < H; y += tile){ g.moveTo(0, y); g.lineTo(W, y); }
+    g.stroke();
+    // light glinting on the ripples
+    g.strokeStyle = 'rgba(255,255,255,.2)'; g.lineWidth = 2; g.lineCap = 'round';
+    const rows = 16;
+    for (let i = 0; i < rows; i++){
+      const y0 = (i + .5) * H / rows;
+      g.beginPath();
+      for (let x = 0; x <= W; x += 12){
+        const y = y0 + Math.sin(x * .035 + t * 1.6 + i * 1.7) * 3.5 + Math.sin(x * .012 - t * .8 + i) * 3;
+        if (Math.floor((x + i * 37 + t * 18) / 12) % 5 === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    // the floats along each side: red to 2 m, yellow to 5 m, white to halfway
+    const zone = y => { const d = Math.min(y, H - y) / H; return d < .07 ? '#e63946' : d < .18 ? '#f5c400' : '#f4f8fb'; };
+    const fr = Math.max(3, W * .011), step = fr * 2.6;
+    for (const x of [fr + 1, W - fr - 1]) for (let y = step / 2; y < H; y += step){
+      g.fillStyle = zone(y); g.beginPath(); g.arc(x, y, fr, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 3; g.setLineDash([10, 10]);
+    g.beginPath(); g.moveTo(0, H/2); g.lineTo(W, H/2); g.stroke(); g.setLineDash([]);
+    [[.07, '#e63946'], [.18, '#f5c400']].forEach(([k, c]) => {
+      g.strokeStyle = c; g.lineWidth = 4;
+      [H * k, H * (1 - k)].forEach(y => { g.beginPath(); g.moveTo(0, y); g.lineTo(W * .06, y); g.moveTo(W, y); g.lineTo(W * .94, y); g.stroke(); });
+    });
+    drawGoal(true); drawGoal(false);
+  }
+  function drawSplashes(){
+    for (const q of splashes){
+      const k = q.t / .8, a = 1 - k, R = r * (.8 + k * 2.4 * q.big);
+      g.strokeStyle = `rgba(255,255,255,${.75 * a})`; g.lineWidth = 2.5;
+      g.beginPath(); g.ellipse(q.x, q.y, R, R * .75, 0, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = `rgba(255,255,255,${.9 * a})`;
+      const n = Math.round(5 + 4 * q.big);
+      for (let i = 0; i < n; i++){
+        const an = q.seed + i * Math.PI * 2 / n, d = R * (.6 + .5 * Math.sin(i * 7.3 + q.seed));
+        g.beginPath(); g.arc(q.x + Math.cos(an) * d, q.y + Math.sin(an) * d * .75 - Math.sin(k * Math.PI) * r * .8, Math.max(1.5, r * .16 * a), 0, Math.PI * 2); g.fill();
+      }
+    }
+  }
+  // A swimmer from above: a head in a cap of the team's kit (ear guards and all), the body faint
+  // under the water behind it, and arms doing front crawl when he's swimming, sculling when he's
+  // not, one held up high when he has the ball. A keeper's arms reach out exactly as far as he saves.
+  function drawSwimmer(m){
+    const team = pads[m.side].team, st = PATTERNED[team], ink = st ? st.dark : TEAMS[team].trim;
+    const rad = manR, hr = rad * .62, t = reduced ? 0 : performance.now() / 1000;
+    const up = m.side === 'bot' ? -1 : 1, keeper = !!m.keeper;
+    const sp = keeper ? 0 : Math.hypot(m.vx || 0, m.vy || 0);
+    const want = sp > rad * .8 && holder !== m ? Math.atan2(m.vy, m.vx) : Math.atan2(up, 0);
+    m.face = m.face == null ? want : angLerp(m.face, want, .18);
+    const f = m.face, fx = Math.cos(f), fy = Math.sin(f), px = -fy, py = fx;   // forward, and across
+    const ring = (t * 1.2 + m.x * .01) % 1;                                      // ripples round him
+    g.strokeStyle = `rgba(255,255,255,${.4 * (1 - ring)})`; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(m.x, m.y, rad * (.8 + ring), rad * (.8 + ring) * .8, 0, 0, Math.PI * 2); g.stroke();
+    if (m.you && !(solo && m.side === 'top')){                                   // a ring on the water: this one's yours
+      g.strokeStyle = '#f5c400'; g.lineWidth = Math.max(2.5, rad * .16);
+      g.beginPath(); g.arc(m.x, m.y, rad * 1.3, 0, Math.PI * 2); g.stroke();
+    }
+    g.save(); g.globalAlpha = .45;                                               // the body, under the water
+    g.translate(m.x - fx * rad * .8, m.y - fy * rad * .8); g.rotate(f);
+    g.beginPath(); g.ellipse(0, 0, rad * .95, rad * .5, 0, 0, Math.PI * 2); g.clip();
+    kitFill(team, -rad, -rad, rad * 2, rad * 2); g.restore();
+    g.lineCap = 'round'; g.strokeStyle = '#f1c79b'; g.lineWidth = rad * .24;
+    const sh = k => [m.x + px * k * rad * .42, m.y + py * k * rad * .42];      // shoulders
+    const arm = (k, hx, hy) => {
+      const [sx, sy] = sh(k);
+      g.beginPath(); g.moveTo(sx, sy); g.lineTo(hx, hy); g.stroke();
+      g.fillStyle = '#f1c79b'; g.beginPath(); g.arc(hx, hy, rad * .17, 0, Math.PI * 2); g.fill();
+    };
+    if (keeper){
+      const reach = padWEff / 2, wig = Math.sin(t * 5) * rad * .08;
+      [-1, 1].forEach(k => arm(k, m.x + k * reach, m.y + wig * k));
+    } else {
+      [-1, 1].forEach(k => {
+        if (holder === m && k === (up < 0 ? 1 : -1)){ const [hx, hy] = hand(m); return arm(k, hx, hy); }
+        if (m.throwT > 0 && k === (up < 0 ? 1 : -1)){                           // the follow-through
+          const [sx, sy] = sh(k), a = m.throwT / .3;
+          return arm(k, sx + fx * rad * (1.1 - a * .5), sy + fy * rad * (1.1 - a * .5));
+        }
+        const [sx, sy] = sh(k);
+        if (sp > rad * .8 && holder !== m){                                     // front crawl: arms take turns
+          const a = Math.sin(m.phase * .9 + (k > 0 ? 0 : Math.PI)), reach = Math.max(0, a);
+          const hx = sx + fx * rad * (.15 + reach * 1.05) + px * k * rad * .2 * (1 - reach);
+          const hy = sy + fy * rad * (.15 + reach * 1.05) + py * k * rad * .2 * (1 - reach);
+          arm(k, hx, hy);
+          if (reach < .15){ g.fillStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.arc(sx + fx * rad * .3, sy + fy * rad * .3, rad * .22, 0, Math.PI * 2); g.fill(); }
+        } else {                                                                 // treading water
+          const w = Math.sin(t * 6 + k * 1.3) * rad * .18;
+          arm(k, sx + px * k * rad * .5 + fx * w, sy + py * k * rad * .5 + fy * w);
+        }
+      });
+    }
+    g.beginPath(); g.arc(m.x, m.y, hr, 0, Math.PI * 2); g.fillStyle = '#f1c79b'; g.fill();   // face...
+    g.save(); g.beginPath(); g.arc(m.x, m.y, hr, 0, Math.PI * 2); g.clip();                  // ...and the cap over the back of the head
+    g.translate(m.x, m.y); g.rotate(f); kitFill(team, -hr * 1.05, -hr * 1.05, hr * 1.35, hr * 2.1); g.restore();
+    g.beginPath(); g.arc(m.x, m.y, hr, 0, Math.PI * 2); g.lineWidth = 2; g.strokeStyle = ink; g.stroke();
+    g.fillStyle = st ? st.accent : TEAMS[team].trim;                                         // ear guards
+    [-1, 1].forEach(k => { g.beginPath(); g.arc(m.x + px * k * hr * .92, m.y + py * k * hr * .92, hr * .3, 0, Math.PI * 2); g.fill(); g.lineWidth = 1.5; g.stroke(); });
+    g.fillStyle = '#2b2b2b';                                                                  // eyes
+    [-1, 1].forEach(k => { g.beginPath(); g.arc(m.x + fx * hr * .55 + px * k * hr * .3, m.y + fy * hr * .55 + py * k * hr * .3, Math.max(1.3, hr * .12), 0, Math.PI * 2); g.fill(); });
+  }
+  function drawPoloBall(){
+    const R = r, held = !!holder;
+    g.fillStyle = 'rgba(0,30,70,.28)';
+    g.beginPath(); g.ellipse(ball.x + R * .3, ball.y + R * (held ? 1.0 : .4), R * .9, R * .5, 0, 0, Math.PI * 2); g.fill();
+    g.save(); g.translate(ball.x, ball.y); g.rotate(ball.spin);
+    g.fillStyle = '#ffd23a'; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 2; g.strokeStyle = '#b88a00'; g.stroke();
+    g.strokeStyle = '#1d5bb8'; g.lineWidth = R * .17;
+    g.beginPath(); g.arc(-R * .95, 0, R * 1.05, -.85, .85); g.stroke();
+    g.beginPath(); g.arc(R * .95, 0, R * 1.05, Math.PI - .85, Math.PI + .85); g.stroke();
+    g.restore();
+    if (held && isHuman(holder)){   // the shot clock: a ring round the ball that runs down
+      const k = Math.max(0, 1 - holdT / HOLD_MAX);
+      g.strokeStyle = k > .35 ? 'rgba(255,255,255,.9)' : '#ff4d4d'; g.lineWidth = 3.5; g.lineCap = 'round';
+      g.beginPath(); g.arc(ball.x, ball.y, R * 1.6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k); g.stroke();
+    }
+  }
+  function drawPolo(){
+    drawPool(); drawSplashes();
+    drawSwimmer(pads.top); drawSwimmer(pads.bot);
+    mates.forEach(drawSwimmer);
+    drawSwimmer(men.top); drawSwimmer(men.bot);
+    drawScore('top', score.top); drawScore('bot', score.bot);
+    drawPoloBall();
+  }
   // What the 3-D picture reads (Pitch3D only draws; it never changes any of this).
   const view = {
     pads, men, ball, score, kicks,
@@ -2547,6 +2970,7 @@ const Pong = (() => {
     get padWEff(){ return padWEff; }, get rowWEff(){ return rowWEff; }, get rowGap(){ return rowGap; }, get goalW(){ return goalW; }
   };
   function draw(){
+    if (variant === 'polo') return drawPolo();   // 2-D only for now: Pitch3D doesn't know the pool
     if (Pitch3D.draw(view, g)){ drawScore('top', score.top); drawScore('bot', score.bot); return; }
     const cs = getComputedStyle(document.documentElement);
     const p1 = cs.getPropertyValue('--pitch').trim() || '#2f7d3a', p2 = cs.getPropertyValue('--pitch2').trim() || '#378a42';
@@ -2586,7 +3010,7 @@ const Pong = (() => {
 
   function syncControls(){
     const on = S.controls === 'buttons';
-    const moves = variant === 'squad' ? 'player' : 'keeper';
+    const moves = outfield() ? 'player' : 'keeper';
     $$('.pbtn').forEach(b => {
       const top = b.classList.contains('tl') || b.classList.contains('tr');
       b.hidden = !on || (solo && top);
@@ -2617,16 +3041,42 @@ const Pong = (() => {
     if (free.length === 1) return free[0];
     return Math.hypot(men.top.x - x, men.top.y - y) <= Math.hypot(men.bot.x - x, men.bot.y - y) ? 'top' : 'bot';
   }
-  function steer(side, x, y){ if (variant === 'squad') aim(side, x, y); else pads[side].x = x; }
+  function steer(side, x, y){ if (outfield()) aim(side, x, y); else pads[side].x = x; }
+  // Water polo: each finger's last moments are kept, so lifting it after a quick flick throws.
+  const trails = new Map();
+  function trail(id, x, y){
+    const t = performance.now(), a = trails.get(id) || [];
+    a.push({ x, y, t }); while (a.length > 2 && t - a[0].t > 250) a.shift();
+    trails.set(id, a);
+  }
+  function checkFlick(side, a){
+    if (!a || a.length < 2) return;
+    const end = a[a.length - 1];
+    let i = a.length - 1;
+    while (i > 0 && end.t - a[i - 1].t <= FLICK_MS) i--;
+    const st = a[i]; if (st === end) return;
+    const dx = end.x - st.x, dy = end.y - st.y, d = Math.hypot(dx, dy), u = Math.min(W, H);
+    const secs = Math.max(.016, (end.t - st.t) / 1000);
+    if (d >= u * .06 && d / secs >= u * .9) flick(side, dx, dy);
+  }
   cv.addEventListener('pointerdown', e => {
     if (S.controls === 'buttons') return;
-    const side = solo ? 'bot' : variant === 'squad' ? grab(e.clientX, e.clientY) : (e.clientY < H/2 ? 'top' : 'bot');
+    const side = solo ? 'bot' : outfield() ? grab(e.clientX, e.clientY) : (e.clientY < H/2 ? 'top' : 'bot');
     if (!side) return;
     touches.set(e.pointerId, side); steer(side, e.clientX, e.clientY);
+    trails.delete(e.pointerId); trail(e.pointerId, e.clientX, e.clientY);
     try { cv.setPointerCapture(e.pointerId); } catch(err) {}
   });
-  cv.addEventListener('pointermove', e => { if (S.controls === 'buttons') return; const s = touches.get(e.pointerId); if (s) steer(s, e.clientX, e.clientY); });
-  ['pointerup','pointercancel'].forEach(ev => cv.addEventListener(ev, e => touches.delete(e.pointerId)));
+  cv.addEventListener('pointermove', e => {
+    if (S.controls === 'buttons') return;
+    const s = touches.get(e.pointerId);
+    if (s){ steer(s, e.clientX, e.clientY); trail(e.pointerId, e.clientX, e.clientY); }
+  });
+  cv.addEventListener('pointerup', e => {
+    const s = touches.get(e.pointerId);
+    if (s && variant === 'polo' && state === 'play' && S.controls !== 'buttons'){ trail(e.pointerId, e.clientX, e.clientY); checkFlick(s, trails.get(e.pointerId)); }
+  });
+  ['pointerup','pointercancel'].forEach(ev => cv.addEventListener(ev, e => { touches.delete(e.pointerId); trails.delete(e.pointerId); }));
   addEventListener('keydown', e => { if (!S.locked && !$('#pong').hidden){ keys.add(e.key.length === 1 ? e.key.toLowerCase() : e.key); if (e.key.startsWith('Arrow')) e.preventDefault(); } });
   addEventListener('keyup', e => keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key));
   addEventListener('resize', () => { if (!$('#pong').hidden) dims(); });
