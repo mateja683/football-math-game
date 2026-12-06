@@ -247,6 +247,7 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
 .end p{font-size:24px;margin:0 0 10px}
 .row5{font-size:40px;font-weight:800}
 .big{min-height:70px;border-radius:22px;background:var(--yellow);color:var(--ink);font-size:30px;font-weight:800;box-shadow:0 7px 0 #a88700;width:100%}
+#gateGo:disabled,.gateinput:disabled{opacity:.45}
 .plain{min-height:60px;border-radius:22px;background:var(--glass);font-size:24px;font-weight:700;width:100%}
 .end .plain:last-child{margin-bottom:auto}
 #confetti{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:60}
@@ -571,10 +572,10 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
   <div class="trophy">🔒</div>
   <h1>Grown-up check</h1>
   <p>A quick sum, so this bit is for the grown-ups.</p>
-  <form id="gateForm">
+  <form id="gateForm" autocomplete="off">
     <p id="gateQ" style="font-size:40px;font-weight:800;margin:18px 0 0">6 × 7 = ?</p>
-    <input class="gateinput" id="gateInput" type="number" inputmode="numeric" pattern="[0-9]*" aria-label="Answer">
-    <button class="big" type="submit">Go</button>
+    <input class="gateinput" id="gateInput" type="number" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Answer">
+    <button class="big" id="gateGo" type="submit">Go</button>
   </form>
   <button class="plain" id="gateCancel">Cancel</button>
 </main>
@@ -1124,30 +1125,45 @@ $('#goPrize').onclick = () => parentGate(() => openPicker(toMenu, false, toMenu)
 $('#prizeEnd').onclick = () => usePrize(toMenu, () => show('end'));
 
 /* ---------- parent gate ---------- */
-let gateAns = 0, gateCb = null, gateBack = 'start';
+// The grown-up check has to beat a determined four-year-old, not just a passing one. It used to
+// keep the same sum up until it was answered, with factors from 2, so a child guessing small
+// numbers could hit 2 × 2 = 4 or 2 × 3 = 6 in a few goes (it happened). Now the answer is always
+// two digits (one factor 3-9, the other 6-12: 18 to 108), a wrong answer brings a new sum after a
+// pause (GATE_WAIT, Go and the box disabled) so guessing is slow and never converges, only plain
+// digits count, and the box has autocomplete off so the browser can't offer an old answer.
+const GATE_WAIT = 3000;
+let gateAns = 0, gateCb = null, gateBack = 'start', gateTok = 0;
+function gateAsk(){
+  let a = ri(3, 9), b = ri(6, 12);
+  if (Math.random() < .5) [a, b] = [b, a];
+  gateAns = a * b;
+  $('#gateQ').textContent = `${a} × ${b} = ?`;
+  const inp = $('#gateInput');
+  inp.value = ''; inp.disabled = false; $('#gateGo').disabled = false;
+}
 function parentGate(cb, back){
   if (S.locked) return;
-  gateBack = back || 'start';
-  const a = ri(2, 12), b = ri(2, 12);
-  gateAns = a * b; gateCb = cb;
-  $('#gateQ').textContent = `${a} × ${b} = ?`;
-  $('#gateInput').value = ''; $('#gateInput').classList.remove('wrong');
+  gateBack = back || 'start'; gateCb = cb; gateTok++;
+  gateAsk(); $('#gateInput').classList.remove('wrong');
   hush(); S.token++;
   show('gate');
   setTimeout(() => $('#gateInput').focus(), 50);
 }
 $('#gateForm').onsubmit = e => {
   e.preventDefault();
-  const inp = $('#gateInput');
-  if (+inp.value === gateAns){
-    const cb = gateCb; gateCb = null;
-    cb && cb();
+  const inp = $('#gateInput'), v = inp.value.trim();
+  if (inp.disabled || !v) return;                  // waiting after a wrong one, or nothing typed
+  if (/^[0-9]{1,3}$/.test(v) && +v === gateAns && gateCb){
+    const cb = gateCb; gateCb = null; gateTok++;
+    cb();
   } else {
     inp.value = ''; inp.classList.remove('wrong'); void inp.offsetWidth; inp.classList.add('wrong');
-    inp.focus();
+    inp.disabled = true; $('#gateGo').disabled = true;
+    const t = gateTok;
+    setTimeout(() => { if (t !== gateTok) return; gateAsk(); inp.focus(); }, GATE_WAIT);
   }
 };
-$('#gateCancel').onclick = () => { gateCb = null; show(gateBack); };
+$('#gateCancel').onclick = () => { gateCb = null; gateTok++; show(gateBack); };
 
 /* ---------- playtime limit (grown-ups) ---------- */
 let limitPick = DEFAULT_LIMIT;
