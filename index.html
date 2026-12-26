@@ -341,6 +341,7 @@ button:focus-visible{outline:4px solid var(--yellow);outline-offset:3px}
   <button class="prizebtn" id="goPrize">⚽ Prize games</button>
   <button class="prizebtn" id="goCabinet">🏆 Trophy cabinet</button>
   <button class="plain small" id="goTimer">⏰ Playtime: 20 min</button>
+  <button class="plain small" id="goOffline">✈️ Offline mode: off</button>
 </main>
 
 <!-- PRIZE GAME PICKER -->
@@ -664,9 +665,10 @@ const S = {
   catches: saved.catches !== false,
   srKnow: saved.srKnow && typeof saved.srKnow === 'object' ? saved.srKnow : {},
   limit: LIMITS.includes(saved.limit) ? saved.limit : DEFAULT_LIMIT,
+  offline: saved.offline === true,
   goals: 0, q: null, busy: false, missed: false, lastKey: '', token: 0, locked: false
 };
-function save(){ try { localStorage.setItem('goalmaths', JSON.stringify({team:S.team,away:S.away,allGames:S.allGames,modes:S.modes,voice:S.voice,streak:S.streak,prizes:S.prizes,controls:S.controls,trophies:S.trophies,keepyBest:S.keepyBest,batBest:S.batBest,bowlBest:S.bowlBest,tenpinBest:S.tenpinBest,catches:S.catches,srKnow:S.srKnow,limit:S.limit})); } catch(e) {} }
+function save(){ try { localStorage.setItem('goalmaths', JSON.stringify({team:S.team,away:S.away,allGames:S.allGames,modes:S.modes,voice:S.voice,streak:S.streak,prizes:S.prizes,controls:S.controls,trophies:S.trophies,keepyBest:S.keepyBest,batBest:S.batBest,bowlBest:S.bowlBest,tenpinBest:S.tenpinBest,catches:S.catches,srKnow:S.srKnow,limit:S.limit,offline:S.offline})); } catch(e) {} }
 function awardTrophy(key){ S.trophies[key] = (S.trophies[key] || 0) + 1; save(); }
 function activeModes(){ return S.allGames ? ALL_MODES : S.modes; }
 // Club names label the kits, but the kits themselves are still colours only - no crests,
@@ -1181,6 +1183,47 @@ $('#goTimer').onclick = () => parentGate(() => { limitPick = S.limit; renderLimi
 // armLock() before show(): raising the limit clears a break that was waiting, so the menu doesn't lock.
 $('#timerDone').onclick = () => { S.limit = limitPick; save(); showLimit(); armLock(); show('category'); };
 showLimit();
+
+/* ---------- offline mode (grown-ups) ---------- */
+// Off by default. Turning it on (behind the grown-up check) registers sw.js, which keeps the page,
+// the pinned Three.js and the fonts in the browser's cache so the game opens and reloads with no
+// signal. The button says "ready" only once the service worker confirms the page and Three.js are
+// both cached. Turning it off unregisters it and empties its cache, back to plain online.
+const offlineOK = 'serviceWorker' in navigator && 'caches' in window && window.isSecureContext;
+let offlineTok = 0;
+function offlineLabel(t){ $('#goOffline').textContent = `✈️ Offline mode: ${t}`; }
+function offlineCheck(tok){
+  navigator.serviceWorker.ready.then(reg => {
+    if (tok !== offlineTok) return;
+    const ask = () => reg.active && reg.active.postMessage({ type: 'ready?' });
+    navigator.serviceWorker.onmessage = e => {
+      if (tok !== offlineTok || !e.data || e.data.type !== 'ready') return;
+      if (e.data.ok) offlineLabel('ready ✓');
+      else if (e.data.page) offlineLabel('ready (3-D games flat)');
+      else setTimeout(ask, 1000);
+    };
+    ask();
+  }).catch(() => { if (tok === offlineTok) offlineLabel('not working here'); });
+}
+function offlineOn(){
+  const tok = ++offlineTok;
+  if (!offlineOK){ offlineLabel('not on this browser'); return; }
+  offlineLabel('getting ready…');
+  navigator.serviceWorker.register('sw.js').then(() => offlineCheck(tok))
+    .catch(() => { if (tok === offlineTok) offlineLabel('not working here'); });
+}
+function offlineOff(){
+  ++offlineTok; offlineLabel('off');
+  if (!offlineOK) return;
+  navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+  caches.keys().then(ks => ks.filter(k => k.startsWith('goalmaths-')).forEach(k => caches.delete(k))).catch(() => {});
+}
+$('#goOffline').onclick = () => parentGate(() => {
+  S.offline = !S.offline; save();
+  if (S.offline) offlineOn(); else offlineOff();
+  show('category');
+}, 'category');
+if (S.offline) offlineOn(); else offlineLabel('off');
 
 /* ---------- questions ---------- */
 // Floors, not just a ceiling: "how many balls?" over two of them, or 3 + 1, is a freebie
